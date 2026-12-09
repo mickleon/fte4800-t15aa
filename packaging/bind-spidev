@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Called by fte4800-t15aa-spidev.service; never makes a persistent kernel change.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+shopt -s nullglob
+
+name=spi-FTE4800:00
+dev=/sys/bus/spi/devices/$name
+driver=/sys/bus/spi/drivers/spidev
+owned=/run/fte4800-t15aa-bind/owned
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $EUID == 0 && $# == 1 && ( $1 == start || $1 == stop ) ]] || fail 'Run via fte4800-t15aa-spidev.service.'
+exec 9>/run/fte4800-identity-probe.lock
+flock -n 9 || fail 'Another FT9368 test is running.'
+
+unbind_ours() {
+    [[ -f $owned ]] || return 0
+    if [[ -r $dev/driver_override && $(<"$dev/driver_override") == spidev ]]; then
+        if [[ -e $driver/$name ]] && ! printf '%s\n' "$name" > "$driver/unbind"; then
+            return 1
+        fi
+        printf '\n' > "$dev/driver_override" || return 1
+    fi
+    rm -f -- "$owned"
+}
+if [[ $1 == stop ]]; then
+    unbind_ours || fail 'Could not detach our spidev binding; reboot to reset it.'
+    exit 0
+fi
+
+[[ $(</sys/class/dmi/id/sys_vendor) == 'TECNO Mobile Limited' &&
+   $(</sys/class/dmi/id/product_name) == 'MEGABOOK T15AA' ]] || fail 'Unsupported computer.'
+[[ -r $dev/modalias && -r $dev/firmware_node/path && -w $dev/driver_override &&
+   $(<"$dev/modalias") == 'acpi:FTE4800:' &&
+   $(<"$dev/firmware_node/path") == '\_SB_.PC00.SPI1.FPNT' ]] || fail 'Unexpected SPI wiring.'
+[[ ! -e $dev/driver || -e $driver/$name ]] || fail 'The sensor already has another kernel driver.'
+
+modprobe spidev bufsiz=8192
+[[ -r /sys/module/spidev/parameters/bufsiz ]] || fail 'Cannot read spidev buffer size.'
+(( $(</sys/module/spidev/parameters/bufsiz) >= 8192 )) ||
+    fail 'spidev was already loaded with a small buffer. Leave other SPI devices alone.'
+
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if ((rc != 0)); then
+        unbind_ours || printf 'Failed to undo test binding; reboot to reset it.\n' >&2
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ ! -e $driver/$name ]]; then
+    override=$(<"$dev/driver_override")
+    [[ -z $override || $override == '(null)' ]] || fail 'Will not overwrite another driver_override.'
+    : > "$owned"
+    printf 'spidev\n' > "$dev/driver_override"
+    [[ -e $driver/$name ]] || printf '%s\n' "$name" > "$driver/bind"
+fi
+
+target=$(readlink -f "$dev")
+for ((i=0; i<40; ++i)); do
+    for entry in /sys/class/spidev/spidev*; do
+        [[ $(readlink -f "$entry/device") == "$target" ]] || continue
+        node=/dev/${entry##*/}
+        if [[ -c $node && $(stat -Lc '%Hr:%Lr' -- "$node") == $(<"$entry/dev") ]]; then
+            printf 'FTE4800 available via %s.\n' "$node"
+            exit 0
+        fi
+    done
+    sleep 0.1
+done
+fail 'spidev node did not appear.'

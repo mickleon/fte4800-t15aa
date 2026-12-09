@@ -1,0 +1,196 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Isolated test of the distribution's fprintd against the private FTE4800 library.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+shopt -s nullglob
+umask 077
+ulimit -c 0
+
+name=spi-FTE4800:00
+device=/sys/bus/spi/devices/$name
+spidev=/sys/bus/spi/drivers/spidev
+lib=/usr/lib64/fte4800-t15aa
+
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+[[ $# == 0 && $EUID == 0 && -t 0 ]] || fail 'Run sudo fte4800-fprintd-test from a terminal.'
+[[ -r $lib/libfprint-2.so.2 ]] || fail 'The private libfprint package is missing.'
+[[ ! -e /etc/systemd/system/fprintd.service.d/80-fte4800-t15aa.conf ]] ||
+    fail 'Disable the system integration before starting an isolated trial.'
+export DBUS_SYSTEM_BUS_ADDRESS=
+unset DBUS_SESSION_BUS_ADDRESS DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
+
+if [[ -e /etc/fprintd.conf ]]; then
+    # Refuse custom storage plugins: STATE_DIRECTORY is for the stock file backend.
+    [[ $(tr -d '[:space:]' < /etc/fprintd.conf) == '[storage]type=file' ]] ||
+        fail 'This test requires fprintd default file storage, not a custom configuration.'
+fi
+[[ $(stat -f -c %T /run) == tmpfs ]] || fail 'This test needs /run on tmpfs for its temporary templates.'
+[[ $(</sys/class/dmi/id/sys_vendor) == 'TECNO Mobile Limited' &&
+   $(</sys/class/dmi/id/product_name) == 'MEGABOOK T15AA' ]] ||
+    fail 'The test is limited to the TECNO MEGABOOK T15AA.'
+[[ -r $device/modalias && -r $device/firmware_node/path && -w $device/driver_override ]] ||
+    fail 'FTE4800 device not found.'
+[[ $(<"$device/modalias") == 'acpi:FTE4800:' &&
+   $(<"$device/firmware_node/path") == '\_SB_.PC00.SPI1.FPNT' ]] ||
+    fail 'Unexpected ACPI wiring.'
+exec 9>/run/fte4800-identity-probe.lock
+flock -n 9 || fail 'Another fingerprint test is running.'
+[[ ! -e $device/driver ]] || fail 'Sensor already bound. Refusing to displace its driver.'
+override=$(<"$device/driver_override")
+[[ -z $override || $override == '(null)' ]] || fail 'Existing SPI driver_override will not be changed.'
+
+modprobe spidev bufsiz=8192
+[[ -r /sys/module/spidev/parameters/bufsiz ]] || fail 'Cannot read spidev buffer size.'
+if (($(</sys/module/spidev/parameters/bufsiz) < 8192)); then
+    nodes=(/sys/class/spidev/spidev*)
+    if ((${#nodes[@]} == 0)); then
+        fail 'spidev has a small buffer and no bound devices. Run sudo modprobe -r spidev, then retry.'
+    fi
+    fail 'spidev has a small buffer and other bound devices. Leave it loaded.'
+fi
+
+bus_pid= polkit_pid= daemon_pid= touched_override=0
+work=$(mktemp -d /run/fte4800-fprintd.XXXXXXXX)
+stop_child() {
+    local pid=$1
+    [[ -n $pid ]] || return 0
+    if kill -TERM "$pid" 2>/dev/null; then
+        for ((i=0; i<20; ++i)); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$pid" 2>/dev/null || :
+    fi
+    wait "$pid" 2>/dev/null || :
+}
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    trap '' INT TERM HUP
+    stop_child "$daemon_pid"
+    stop_child "$polkit_pid"
+    stop_child "$bus_pid"
+    if ((rc != 0)); then
+        for log in "$work"/*.log; do
+            printf '\n--- %s ---\n' "${log##*/}" >&2
+            tail -15 -- "$log" >&2 || :
+        done
+    fi
+    if ((touched_override)) && [[ -r $device/driver_override && $(<"$device/driver_override") == spidev ]]; then
+        if [[ -e $spidev/$name ]] && ! printf '%s\n' "$name" > "$spidev/unbind"; then
+            printf 'Could not unbind test spidev device. Reboot to reset the binding.\n' >&2
+            rc=2
+        fi
+        if ! printf '\n' > "$device/driver_override"; then
+            printf 'Could not clear test driver_override. Reboot to reset it.\n' >&2
+            rc=2
+        fi
+    fi
+    rm -rf -- "$work" || rc=2
+    printf '\nPrivate fprintd stopped. System fprintd and PAM were not changed.\n'
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+touched_override=1
+printf 'spidev\n' > "$device/driver_override"
+if [[ ! -e $spidev/$name ]]; then
+    printf '%s\n' "$name" > "$spidev/bind"
+fi
+
+target=$(readlink -f "$device")
+node=
+for ((i=0; i<30; ++i)); do
+    for entry in /sys/class/spidev/spidev*; do
+        [[ $(readlink -f "$entry/device") == "$target" ]] || continue
+        candidate=/dev/${entry##*/}
+        if [[ -c $candidate && $(stat -Lc '%Hr:%Lr' -- "$candidate") == $(<"$entry/dev") ]]; then
+            node=$candidate
+            break 2
+        fi
+    done
+    sleep 0.1
+done
+[[ -n $node ]] || fail 'No /dev node for the bound sensor.'
+
+# Only this private socket, no access to the system bus and no service activation.
+polkit_group=$(id -g polkitd)
+chgrp "$polkit_group" "$work"
+chmod 0750 "$work"
+mkdir -m 0700 "$work/prints"
+cat > "$work/bus.conf" <<EOF
+<busconfig>
+  <type>system</type>
+  <listen>unix:path=$work/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <deny user="*"/>
+    <allow user="root"/>
+    <allow user="polkitd"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+  <policy user="root"><allow own="net.reactivated.Fprint"/></policy>
+  <policy user="polkitd"><allow own="org.freedesktop.PolicyKit1"/></policy>
+</busconfig>
+EOF
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$work/bus
+wait_name() {
+    local service=$1 pid=$2
+    for ((i=0; i<40; ++i)); do
+        kill -0 "$pid" 2>/dev/null || return 1
+        if [[ $(gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --timeout 1 \
+              --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+              --method org.freedesktop.DBus.NameHasOwner "$service" 2>/dev/null) == '(true,)' ]]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+dbus-daemon --config-file="$work/bus.conf" --nofork --nosyslog > "$work/bus.log" 2>&1 &
+bus_pid=$!
+wait_name org.freedesktop.DBus "$bus_pid" || fail 'Private D-Bus did not start.'
+setpriv --reuid=polkitd --regid="$polkit_group" --clear-groups --no-new-privs \
+    /usr/lib/polkit-1/polkitd --no-debug > "$work/polkit.log" 2>&1 &
+polkit_pid=$!
+wait_name org.freedesktop.PolicyKit1 "$polkit_pid" || fail 'Private polkit did not start.'
+env -u LD_PRELOAD -u LD_AUDIT LD_LIBRARY_PATH="$lib" STATE_DIRECTORY="$work/prints" \
+    /usr/lib/fprintd --no-timeout > "$work/daemon.log" 2>&1 &
+daemon_pid=$!
+wait_name net.reactivated.Fprint "$daemon_pid" || fail 'Private fprintd did not start.'
+
+printf '\nPrivate fprintd, temporary template. Do not suspend during this test.\n'
+listing=$(timeout --foreground 10s fprintd-list root)
+printf '%s\n' "$listing"
+[[ $listing == 'found 1 devices'* && $listing == *'TECNO MEGABOOK T15AA, BRISK'* ]] ||
+    fail 'The private daemon must see exactly the T15AA reader. Disconnect other readers for this trial.'
+printf '\nEnroll your dry right index finger. Lift between touches.\n'
+timeout --foreground 135s fprintd-enroll -f right-index-finger root
+timeout --foreground 10s fprintd-list root
+
+verify() {
+    local label=$1 want=$2 status=0
+    printf '\n%s\n' "$label"
+    timeout --foreground 35s fprintd-verify -f right-index-finger root | tee "$work/verify.out" || status=$?
+    if grep -Fxq "Verify result: $want (done)" "$work/verify.out"; then
+        if [[ $want == verify-match && $status == 0 ]] || [[ $want == verify-no-match && $status == 1 ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+result=0
+verify 'Same finger: touch with the enrolled right index finger.' verify-match || result=1
+verify 'Different finger: touch with another finger.' verify-no-match || result=1
+if ((result == 0)); then
+    printf '\nIsolated fprintd test: enrolled, same finger matched, different finger rejected.\n'
+else
+    printf '\nIsolated fprintd test: verification did not meet the expected results.\n' >&2
+fi
+exit "$result"

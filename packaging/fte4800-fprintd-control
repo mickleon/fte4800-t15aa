@@ -1,0 +1,88 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+dir=/etc/systemd/system/fprintd.service.d
+link=$dir/80-fte4800-t15aa.conf
+template=/usr/share/fte4800-t15aa/80-fte4800-t15aa.conf
+binder=fte4800-t15aa-spidev.service
+library=/usr/lib64/fte4800-t15aa
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+[[ $EUID == 0 && $# == 1 && ( $1 == enable || $1 == disable ) ]] ||
+    fail 'Usage: sudo fte4800-fprintd-control enable|disable'
+exec 9>/run/fte4800-fprintd-control.lock
+flock -n 9 || fail 'Another FT9368 service change is running.'
+
+ours() { [[ -L $link && $(readlink "$link") == "$template" ]]; }
+if [[ -e $link || -L $link ]]; then
+    ours || fail "Will not modify existing $link."
+fi
+
+if [[ $1 == disable ]]; then
+    if ! ours; then
+        printf 'FTE4800 integration is already disabled.\n'
+        exit 0
+    fi
+    was_active=0
+    systemctl is-active --quiet fprintd.service && was_active=1
+    # Drop the requirement before stopping the binder so an activation cannot
+    # pull the old binding service in again.
+    rm -- "$link"
+    systemctl daemon-reload
+    systemctl stop fprintd.service "$binder"
+    if ((was_active)); then
+        systemctl start fprintd.service
+    fi
+    printf 'System fprintd reverted to the distribution library. PAM and templates were not changed.\n'
+    exit 0
+fi
+
+[[ $(</sys/class/dmi/id/sys_vendor) == 'TECNO Mobile Limited' &&
+   $(</sys/class/dmi/id/product_name) == 'MEGABOOK T15AA' ]] || fail 'This package is for the MEGABOOK T15AA.'
+[[ -r $template && -r $library/libfprint-2.so.2 ]] || fail 'The private libfprint package is incomplete.'
+if ours; then
+    systemctl start "$binder" fprintd.service
+    printf 'FTE4800 integration is enabled. No PAM or enrollment changes made.\n'
+    exit 0
+fi
+current_env=$(systemctl show fprintd.service -p Environment --value)
+[[ $current_env != *LD_LIBRARY_PATH=* ]] || fail 'fprintd already has a custom LD_LIBRARY_PATH; refusing to overwrite it.'
+
+was_active=0
+binder_was_active=0
+linked=0
+systemctl is-active --quiet fprintd.service && was_active=1
+systemctl is-active --quiet "$binder" && binder_was_active=1
+rollback() {
+    local rc=$?
+    trap - EXIT
+    if ((rc != 0)); then
+        if ((linked)) && ours; then
+            rm -- "$link" || :
+            systemctl daemon-reload || :
+            systemctl stop fprintd.service || :
+        fi
+        if ((!binder_was_active)); then
+            systemctl stop "$binder" || :
+        fi
+        if ((was_active)); then
+            systemctl start fprintd.service || :
+        fi
+    fi
+    exit "$rc"
+}
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+systemctl start "$binder"
+systemctl is-active --quiet "$binder" || fail 'The SPI preparation did not start.'
+install -d -m 0755 "$dir"
+linked=1
+ln -s -- "$template" "$link"
+systemctl daemon-reload
+systemctl restart fprintd.service
+active_env=$(systemctl show fprintd.service -p Environment --value)
+[[ " $active_env " == *" LD_LIBRARY_PATH=$library "* ]] || fail 'fprintd did not select the private library.'
+printf 'FTE4800 is enabled for system fprintd, including future boots. PAM and enrollment were not changed.\n'

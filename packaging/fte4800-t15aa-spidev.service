@@ -1,0 +1,18 @@
+[Unit]
+Description=Prepare the TECNO MEGABOOK T15AA fingerprint reader over spidev
+ConditionPathExists=/sys/bus/spi/devices/spi-FTE4800:00
+Before=fprintd.service
+PropagatesStopTo=fprintd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=fte4800-t15aa-bind
+RuntimeDirectoryMode=0700
+ExecStart=/usr/lib/fte4800-t15aa/bind-spidev start
+ExecStop=/usr/lib/fte4800-t15aa/bind-spidev stop
+TimeoutStartSec=12s
+TimeoutStopSec=8s
+NoNewPrivileges=yes
+ProtectHome=yes
+UMask=0077
