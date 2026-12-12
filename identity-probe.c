@@ -19,6 +19,9 @@
 
 #include "brisk-trial.h"
 #include "touch-gate.h"
+#ifdef WITH_VENDOR_TRIAL
+#include "vendor-trial.h"
+#endif
 
 enum {
 	HEADER_LEN = 7, INFO_LEN = 32, WIDTH = 64, HEIGHT = 80,
@@ -366,6 +369,8 @@ static int collect_frames(void *transport, unsigned int target, unsigned int lim
 						return 2;
 					if (result > 0)
 						++captured;
+					if (result == 2)
+						target = captured;
 				} else {
 					printf("Fresh sample %u/%u: ", ++captured, target);
 					summarize_frame(frame, &previous);
@@ -391,13 +396,8 @@ static int automatic_capture(struct link bus, unsigned int target)
 	return collect_frames(&bus, target, 4 * target + 4, 45, NULL, NULL);
 }
 
-static int sleep_test(struct link bus)
+static int wait_for_resume(void)
 {
-	puts("=== Before suspend ===");
-	int ret = automatic_capture(bus, 2);
-	if (ret)
-		return ret;
-
 	int64_t offset = sleep_offset_ms();
 	puts("Suspend the laptop from the desktop menu now. After waking, press Enter.");
 	puts("No sensor I/O while waiting (120 s awake time, Ctrl+C to cancel).");
@@ -405,15 +405,28 @@ static int sleep_test(struct link bus)
 		fputs("No system sleep detected during the wait; test not completed.\n", stderr);
 		return 1;
 	}
+	return 0;
+}
+
+static int sleep_test(struct link bus)
+{
+	puts("=== Before suspend ===");
+	int ret = automatic_capture(bus, 2);
+	if (ret)
+		return ret;
+	ret = wait_for_resume();
+	if (ret)
+		return ret;
 
 	puts("=== After resume: new session, chip ID checked again ===");
 	return automatic_capture(bus, 2);
 }
 
-enum operation { IDENTIFY, CAPTURE, TEST_PM, SESSION, TEST_SLEEP, TEST_BRISK };
+enum operation { IDENTIFY, CAPTURE, TEST_PM, SESSION, TEST_SLEEP, TEST_BRISK, TEST_VENDOR, TEST_VENDOR_SLEEP };
 
-static int probe(int fd, enum operation operation)
+static int probe(int fd, enum operation operation, const char *launcher)
 {
+	(void)launcher;
 	uint32_t mode, max_speed;
 	uint8_t bits;
 	struct link best = { .fd = fd };
@@ -446,6 +459,11 @@ static int probe(int fd, enum operation operation)
 	if (operation == TEST_BRISK)
 		return run_brisk_trial(collect_frames, &bus);
 #endif
+#ifdef WITH_VENDOR_TRIAL
+	if (operation == TEST_VENDOR || operation == TEST_VENDOR_SLEEP)
+		return run_vendor_trial(collect_frames, &bus, launcher,
+		                        operation == TEST_VENDOR_SLEEP ? wait_for_resume : NULL);
+#endif
 	for (unsigned int round = 0; round < 2; ++round) {
 		for (unsigned int shape = SPLIT; shape <= DUPLEX; ++shape) {
 			struct link bus = { fd, speed, shape };
@@ -472,6 +490,7 @@ static int probe(int fd, enum operation operation)
 int main(int argc, char **argv)
 {
 	struct stat st;
+	const char *launcher = NULL;
 	enum operation op = IDENTIFY;
 	if (argc == 3 && !strcmp(argv[2], "--capture"))
 		op = CAPTURE;
@@ -485,19 +504,30 @@ int main(int argc, char **argv)
 	else if (argc == 3 && !strcmp(argv[2], "--brisk-test"))
 		op = TEST_BRISK;
 #endif
+#ifdef WITH_VENDOR_TRIAL
+	else if (argc == 4 && argv[3][0] == '/' &&
+	         (!strcmp(argv[2], "--vendor-test") || !strcmp(argv[2], "--vendor-sleep-test"))) {
+		op = !strcmp(argv[2], "--vendor-sleep-test") ? TEST_VENDOR_SLEEP : TEST_VENDOR;
+		launcher = argv[3];
+	}
+#endif
 	else if (argc != 2) {
 		fprintf(stderr, "Usage: %s /dev/spidevN.M [--capture | --pm-test | --session | --sleep-test"
 #ifdef WITH_BRISK_TRIAL
 		        " | --brisk-test"
 #endif
+#ifdef WITH_VENDOR_TRIAL
+		        " | {--vendor-test | --vendor-sleep-test} /path/to/vendor-sandbox.sh"
+#endif
 		        "]\n", argv[0]);
 		return 2;
 	}
-	if ((op == CAPTURE || op == TEST_SLEEP) && !isatty(STDIN_FILENO)) {
+	if ((op == CAPTURE || op == TEST_SLEEP || op == TEST_VENDOR_SLEEP) && !isatty(STDIN_FILENO)) {
 		fputs("Capture requires an interactive terminal.\n", stderr);
 		return 2;
 	}
-	if ((op == CAPTURE || op == SESSION || op == TEST_SLEEP || op == TEST_BRISK) &&
+	if ((op == CAPTURE || op == SESSION || op == TEST_SLEEP || op == TEST_BRISK ||
+	     op == TEST_VENDOR || op == TEST_VENDOR_SLEEP) &&
 	    prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) < 0) {
 		perror("Disable core dumps for capture");
 		return 2;
@@ -514,7 +544,7 @@ int main(int argc, char **argv)
 		close(fd);
 		return 2;
 	}
-	int ret = probe(fd, op);
+	int ret = probe(fd, op, launcher);
 	close(fd);
 	return ret;
 }

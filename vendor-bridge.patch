@@ -1,0 +1,78 @@
+diff --git a/libfprint/drivers/vendor-engine.c b/libfprint/drivers/vendor-engine.c
+--- a/libfprint/drivers/vendor-engine.c
++++ b/libfprint/drivers/vendor-engine.c
+@@ -12,6 +12,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <errno.h>
+ #include <stdint.h>
+ #include <stdarg.h>
+ #include <fcntl.h>
+@@ -245,10 +246,15 @@
+ static int  MS sh_SetStdHandle(u32 n,void*h){ return 1; }
+ static u32  MS sh_GetFileType(void*h){ return 2; /*CHAR*/ }
+ static int  MS sh_GetConsoleMode(void*h,u32*m){ if(m)*m=0; return 1; }
+ static u32  MS sh_GetConsoleCP(void){ return 437; }
+-static int  MS sh_WriteFile(void*h,const void*b,u32 n,u32*wr,void*o){ fwrite(b,1,n,stderr); if(wr)*wr=n; return 1; }
++extern void fte4800_vendor_note(const void *msg, size_t len);
++static void vendor_note_wide(const u16*s,size_t max){
++  char text[2048]; if(!s) return; size_t n=0; while(n<max && n<sizeof text && s[n]){text[n]=(char)(s[n]&0xff);n++;}
++  fte4800_vendor_note(text,n);
++}
++static int  MS sh_WriteFile(void*h,const void*b,u32 n,u32*wr,void*o){ if(b) fte4800_vendor_note(b,n); if(wr)*wr=n; return 1; }
+-static int  MS sh_WriteConsoleW(void*h,const u16*b,u32 n,u32*wr,void*r){ for(u32 i=0;i<n;i++) fputc(b[i]&0xff,stderr); if(wr)*wr=n; return 1; }
++static int  MS sh_WriteConsoleW(void*h,const u16*b,u32 n,u32*wr,void*r){ vendor_note_wide(b,n); if(wr)*wr=n; return 1; }
+-static void MS sh_OutputDebugStringA(const char*s){ fprintf(stderr,"%s",s?s:""); }
++static void MS sh_OutputDebugStringA(const char*s){ if(s) fte4800_vendor_note(s,strnlen(s,2048)); }
+-static void MS sh_OutputDebugStringW(const u16*s){ if(s)for(;*s;s++) fputc(*s&0xff,stderr); }
++static void MS sh_OutputDebugStringW(const u16*s){ vendor_note_wide(s,2048); }
+ static int  MS sh_FlushFileBuffers(void*h){ return 1; }
+ static void* MS sh_CreateFileW(void*n,u32 a,u32 s,void*sa,u32 c,u32 fl,void*t){ g_lasterr=2; return (void*)-1; } // config absent → graceful
+@@ -350,7 +356,15 @@
+ static int load_pe(void){
+   int fd=open(g_dllpath,O_RDONLY); if(fd<0){perror("open");return -1;}
+-  g_filelen=lseek(fd,0,SEEK_END); lseek(fd,0,SEEK_SET);
+-  g_file=malloc(g_filelen); read(fd,g_file,g_filelen); close(fd);
++  g_filelen=lseek(fd,0,SEEK_END);
++  if(g_filelen<64 || g_filelen>32*1024*1024 || lseek(fd,0,SEEK_SET)<0){close(fd);return -1;}
++  g_file=malloc(g_filelen); if(!g_file){close(fd);return -1;}
++  for(long off=0; off<g_filelen; ) {
++    ssize_t n=read(fd,g_file+off,g_filelen-off);
++    if(n<0 && errno==EINTR) continue;
++    if(n<=0){close(fd);free(g_file);g_file=NULL;return -1;}
++    off+=n;
++  }
++  close(fd);
+
+   u32 e=f32(0x3c);
+   g_imagebase=f64(e+24+24);
+@@ -630,9 +644,11 @@
+ int ft_engine_enroll_update(void){
+   arm_teb_for_current_thread();
+   u64 (MS *Update)(void*,void*)=*(void**)((u8*)g_iface+32+13*8);
+   u64 (MS *Status)(void*,void*)=*(void**)((u8*)g_iface+32+14*8);
+   u32 urej=0; u64 uhr=Update(pipeline,&urej);
+   if((u32)uhr==0x80098008 || urej) return 2;   /* frame rejected (dup/low quality) */
++  if((u32)uhr!=0 && (u32)uhr!=0x00090001) return -1;
+   u32 srej=0; u64 shr=Status(pipeline,&srej);
+-  return (u32)shr==0 ? 0 : 1;                    /* 0 complete, 1 need more */
++  if((u32)shr==0x80098008 || srej) return 2;
++  return (u32)shr==0 ? 0 : (u32)shr==0x00090001 ? 1 : -1;
+ }
+@@ -654,10 +670,13 @@
+ int ft_engine_verify(const uint8_t *tmpl,size_t tmpllen){
+   arm_teb_for_current_thread();
+-  if(tmpllen==0 || tmpllen>sizeof g_rec_template) return 0;
++  if(tmpllen==0 || tmpllen>sizeof g_rec_template) return -1;
+   memcpy(g_rec_template, tmpl, tmpllen); g_rec_tsize=tmpllen; g_have_record=1;
+   u8 id[76]; fill_identity(id);
+   u8 m=0; u32 ps=0,hs=0,vr=0; void*plp=0,*hp=0;
+   u64 (MS *Verify)(void*,void*,u8,void*,void*,void*,void*,void*,void*)=*(void**)((u8*)g_iface+32+10*8);
+-  Verify(pipeline, id, 1, &m, &ps, &plp, &hs, &hp, &vr);
++  u32 hr=(u32)Verify(pipeline, id, 1, &m, &ps, &plp, &hs, &hp, &vr);
++  if(hr==0x80098005) return 0;
++  if(hr==0x80098008) return -2;
++  if(hr!=0) return -1;
+   return m?1:0;
+ }

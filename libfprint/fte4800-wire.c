@@ -217,6 +217,17 @@ fte4800_qualify (Fte4800Wire *wire, GCancellable *cancel, GError **error)
 }
 
 gboolean
+fte4800_read_contact (Fte4800Wire *wire, GCancellable *cancel, guint8 *status, GError **error)
+{
+  guint8 info[6];
+  if (!wake (wire, cancel, error) ||
+      !spi_read_reg (wire, cancel, 0x9180, info, sizeof (info), error))
+    return FALSE;
+  *status = info[1];
+  return TRUE;
+}
+
+gboolean
 fte4800_wait_contact (Fte4800Wire *wire, GCancellable *cancel, gboolean present, GError **error)
 {
   struct touch_gate gate = { .state = present ? WAIT_PRESS : WAIT_RELEASE };
@@ -224,15 +235,14 @@ fte4800_wait_contact (Fte4800Wire *wire, GCancellable *cancel, gboolean present,
   guint bad = 0;
   while (g_get_monotonic_time () < until)
     {
-      guint8 status[6];
-      if (!wake (wire, cancel, error) ||
-          !spi_read_reg (wire, cancel, 0x9180, status, sizeof (status), error))
+      guint8 status;
+      if (!fte4800_read_contact (wire, cancel, &status, error))
         return FALSE;
-      if (status[1] == 0 || status[1] == 0x11)
+      if (status == 0 || status == 0x11)
         bad = 0;
       else if (++bad == 8)
         break;
-      if (touch_update (&gate, status[1]) != NO_EDGE)
+      if (touch_update (&gate, status) != NO_EDGE)
         return TRUE;
       if (!wire_pause (wire, cancel, 50, error))
         return FALSE;

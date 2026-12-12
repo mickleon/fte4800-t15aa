@@ -31,8 +31,8 @@ fi
 if ! git -C "$src" apply --reverse --check "$dir/libfprint/integration.patch" 2>/dev/null; then
     git -C "$src" apply "$dir/libfprint/integration.patch"
 fi
-cp -- "$dir/libfprint/"{fte4800_t15aa.c,fte4800_t15aa_brisk.c,fte4800-wire.c,fte4800-wire.h} \
-    "$dir/touch-gate.h" "$src/libfprint/drivers/"
+cp -- "$dir/libfprint/"{fte4800_t15aa.c,fte4800_t15aa_brisk.c,fte4800_t15aa_vendor.c,fte4800-wire.c,fte4800-wire.h,fte4800-enroll-seed.h,test-enroll-seed.c} \
+    "$dir/"{touch-gate.h,vendor-protocol.h} "$src/libfprint/drivers/"
 cp -- "$dir/libfprint/quality-test.c" "$src/examples/fte4800-quality-test.c"
 
 if [[ $driver == fte4800_t15aa_brisk ]]; then

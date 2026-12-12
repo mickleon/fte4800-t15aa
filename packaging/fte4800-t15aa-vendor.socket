@@ -1,0 +1,11 @@
+[Unit]
+Description=Private FT9368 vendor matcher socket
+
+[Socket]
+ListenStream=/run/fte4800-vendor.sock
+Accept=yes
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+RemoveOnStop=yes
+MaxConnections=4

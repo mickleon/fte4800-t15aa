@@ -1,0 +1,38 @@
+[Unit]
+Description=Isolated FT9368 vendor matcher connection
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/fte4800-t15aa/vendor-worker --system
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/proc /sys /run /etc /var /tmp -/mnt -/media -/srv -/opt
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateIPC=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=~socket socketpair connect bind listen accept accept4
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# The native PE bridge maps executable pages. Keep this exception in the
+# disposable worker, never in the authentication daemon.
+RuntimeMaxSec=150s
+TimeoutStopSec=2s
+TasksMax=4
+LimitCORE=0
+MemoryMax=256M

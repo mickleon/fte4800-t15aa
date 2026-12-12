@@ -12,6 +12,7 @@ probe=$dir/identity-probe
 quality_test=$dir/.work/libfprint-build/fte4800-quality-test
 brisk_quality_test=$dir/.work/libfprint-brisk-build/fte4800-quality-test
 brisk_test=$dir/.work/fte4800-brisk-trial
+vendor_test=$dir/.work/vendor-trial/capture
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -44,10 +45,10 @@ args=()
 if [[ $# == 1 && ( $mode == --capture || $mode == --pm-test ||
                     $mode == --session || $mode == --sleep-test ||
                     $mode == --libfprint-test || $mode == --brisk-test ||
-                    $mode == --libfprint-brisk ) ]]; then
+                    $mode == --libfprint-brisk || $mode == --vendor-test || $mode == --vendor-sleep-test ) ]]; then
     args=("$mode")
 else
-    [[ $# == 0 ]] || fail 'Usage: bash probe.sh [--check | --capture | --pm-test | --session | --sleep-test | --libfprint-test | --brisk-test | --libfprint-brisk]'
+    [[ $# == 0 ]] || fail 'Usage: bash probe.sh [--check | --capture | --pm-test | --session | --sleep-test | --libfprint-test | --brisk-test | --libfprint-brisk | --vendor-test | --vendor-sleep-test]'
 fi
 [[ $EUID == 0 ]] || fail 'Run the active probe with sudo, or use --check.'
 if [[ $mode == --libfprint-test ]]; then
@@ -56,6 +57,10 @@ elif [[ $mode == --libfprint-brisk ]]; then
     [[ -x $brisk_quality_test ]] || fail "Build the private libfprint BRISK driver first: bash '$dir/build-libfprint.sh' --brisk"
 elif [[ $mode == --brisk-test ]]; then
     [[ -x $brisk_test ]] || fail "Build the BRISK trial first: bash '$dir/build-brisk-trial.sh'"
+elif [[ $mode == --vendor-test || $mode == --vendor-sleep-test ]]; then
+    [[ -x $vendor_test ]] || fail "Build the DLL trial first: bash '$dir/build-vendor-trial.sh'"
+    [[ ! -e /etc/systemd/system/fprintd.service.d/80-fte4800-t15aa.conf ]] ||
+        fail 'Disable system integration first: sudo fte4800-fprintd-control disable'
 else
     [[ -x $probe ]] || fail "Build the probe first: make -C '$dir'"
 fi
@@ -121,7 +126,8 @@ pm_compare() {
 }
 
 if [[ $mode == --capture || $mode == --session || $mode == --sleep-test ||
-      $mode == --libfprint-test || $mode == --brisk-test || $mode == --libfprint-brisk ]]; then
+      $mode == --libfprint-test || $mode == --brisk-test || $mode == --libfprint-brisk ||
+      $mode == --vendor-test || $mode == --vendor-sleep-test ]]; then
     bufsiz=/sys/module/spidev/parameters/bufsiz
     modprobe spidev bufsiz=8192
     [[ -r $bufsiz ]] || fail 'Cannot read spidev.bufsiz.'
@@ -170,6 +176,8 @@ for ((i = 0; i < 20; ++i)); do
                 "$brisk_quality_test"
             elif [[ $mode == --brisk-test ]]; then
                 "$brisk_test" "$node" --brisk-test
+            elif [[ $mode == --vendor-test || $mode == --vendor-sleep-test ]]; then
+                "$vendor_test" "$node" "$mode" "$dir/vendor-sandbox.sh"
             else
                 "$probe" "$node" "${args[@]}"
             fi

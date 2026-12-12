@@ -5,17 +5,39 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 dir=/etc/systemd/system/fprintd.service.d
 link=$dir/80-fte4800-t15aa.conf
-template=/usr/share/fte4800-t15aa/80-fte4800-t15aa.conf
+brisk_template=/usr/share/fte4800-t15aa/80-fte4800-t15aa.conf
+vendor_template=/usr/share/fte4800-t15aa/80-fte4800-t15aa-vendor.conf
 binder=fte4800-t15aa-spidev.service
-library=/usr/lib64/fte4800-t15aa
+vendor_socket=fte4800-t15aa-vendor.socket
+worker=/usr/lib/fte4800-t15aa/vendor-worker
+dll=/usr/lib/fte4800-t15aa/ftWbioEngineAdapter.dll
+dll_sha=2af887cb0925a29757b9f217f656a9963246ba7770dcc4c68e689ccc6505f06b
+trace_dir=/run/fte4800-t15aa-bind
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
-[[ $EUID == 0 && $# == 1 && ( $1 == enable || $1 == disable ) ]] ||
-    fail 'Usage: sudo fte4800-fprintd-control enable|disable'
+[[ $EUID == 0 && ( ( $# == 1 && ( $1 == enable || $1 == disable || $1 == trace-on || $1 == trace-off ) ) ||
+                   ( $# -le 2 && ${1-} == enable-vendor ) ) ]] ||
+    fail 'Usage: sudo fte4800-fprintd-control enable|enable-vendor [DLL path]|disable|trace-on|trace-off'
 exec 9>/run/fte4800-fprintd-control.lock
 flock -n 9 || fail 'Another FT9368 service change is running.'
 
-ours() { [[ -L $link && $(readlink "$link") == "$template" ]]; }
+current=$(readlink "$link" 2>/dev/null || :)
+ours() { [[ -L $link && ( $(readlink "$link") == "$brisk_template" || $(readlink "$link") == "$vendor_template" ) ]]; }
+check_dll() { printf '%s  %s\n' "$dll_sha" "$1" | sha256sum -c --status; }
+case $1 in
+    trace-on)
+        [[ $current == "$brisk_template" && -d $trace_dir ]] || fail 'Enable the BRISK mode before using its timing trace.'
+        umask 077
+        : > "$trace_dir/verify-trace"
+        printf 'Verification timing trace enabled until trace-off or reboot.\n'
+        exit 0
+        ;;
+    trace-off)
+        rm -f -- "$trace_dir/verify-trace"
+        printf 'Verification timing trace disabled.\n'
+        exit 0
+        ;;
+esac
 if [[ -e $link || -L $link ]]; then
     ours || fail "Will not modify existing $link."
 fi
@@ -32,6 +54,9 @@ if [[ $1 == disable ]]; then
     rm -- "$link"
     systemctl daemon-reload
     systemctl stop fprintd.service "$binder"
+    if [[ $current == "$vendor_template" ]]; then
+        systemctl stop "$vendor_socket"
+    fi
     if ((was_active)); then
         systemctl start fprintd.service
     fi
@@ -41,20 +66,43 @@ fi
 
 [[ $(</sys/class/dmi/id/sys_vendor) == 'TECNO Mobile Limited' &&
    $(</sys/class/dmi/id/product_name) == 'MEGABOOK T15AA' ]] || fail 'This package is for the MEGABOOK T15AA.'
-[[ -r $template && -r $library/libfprint-2.so.2 ]] || fail 'The private libfprint package is incomplete.'
-if ours; then
-    systemctl start "$binder" fprintd.service
-    printf 'FTE4800 integration is enabled. No PAM or enrollment changes made.\n'
-    exit 0
+library=/usr/lib64/fte4800-t15aa
+template=$brisk_template
+if [[ $1 == enable-vendor ]]; then
+    library+=-vendor
+    template=$vendor_template
 fi
-current_env=$(systemctl show fprintd.service -p Environment --value)
-[[ $current_env != *LD_LIBRARY_PATH=* ]] || fail 'fprintd already has a custom LD_LIBRARY_PATH; refusing to overwrite it.'
+[[ -r $template && -r $library/libfprint-2.so.2 ]] || fail 'The private libfprint package is incomplete.'
+if [[ -n $current && $current != "$template" ]]; then
+    fail 'Disable the current FTE4800 mode before switching: sudo fte4800-fprintd-control disable'
+fi
+if [[ $1 == enable-vendor ]]; then
+    [[ -x $worker ]] || fail 'The vendor worker is not installed.'
+    if [[ $# == 2 ]]; then
+        [[ -f $2 ]] || fail 'The vendor DLL must be a regular file.'
+        tmp=$(mktemp -- "$dll.XXXXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        # Bound the copy; verify the root-owned snapshot, not the caller's path.
+        head -c 2097152 -- "$2" > "$tmp"
+        check_dll "$tmp" || fail 'Vendor DLL hash mismatch; use the file from build-vendor-trial.sh.'
+        chmod 0644 "$tmp"
+        mv -fT -- "$tmp" "$dll"
+        trap - EXIT
+    fi
+    [[ -f $dll ]] && check_dll "$dll" || fail 'Provide the checked DLL as an argument to enable-vendor.'
+fi
+if [[ -z $current ]]; then
+    current_env=$(systemctl show fprintd.service -p Environment --value)
+    [[ $current_env != *LD_LIBRARY_PATH=* ]] || fail 'fprintd already has a custom LD_LIBRARY_PATH; refusing to overwrite it.'
+fi
 
 was_active=0
 binder_was_active=0
+vendor_was_active=0
 linked=0
 systemctl is-active --quiet fprintd.service && was_active=1
 systemctl is-active --quiet "$binder" && binder_was_active=1
+systemctl is-active --quiet "$vendor_socket" && vendor_was_active=1
 rollback() {
     local rc=$?
     trap - EXIT
@@ -67,22 +115,36 @@ rollback() {
         if ((!binder_was_active)); then
             systemctl stop "$binder" || :
         fi
+        if [[ $1 == vendor ]] && ((!vendor_was_active)); then
+            systemctl stop "$vendor_socket" || :
+        fi
         if ((was_active)); then
             systemctl start fprintd.service || :
         fi
     fi
     exit "$rc"
 }
-trap rollback EXIT
+mode=brisk
+[[ $1 != enable-vendor ]] || mode=vendor
+trap 'rollback "$mode"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+systemctl daemon-reload
+if [[ $mode == vendor ]]; then
+    systemctl start "$vendor_socket"
+    "$worker" --probe-system || fail 'The sandboxed DLL failed to initialize; check journalctl -b -u "fte4800-t15aa-vendor@*".'
+fi
 systemctl start "$binder"
 systemctl is-active --quiet "$binder" || fail 'The SPI preparation did not start.'
-install -d -m 0755 "$dir"
-linked=1
-ln -s -- "$template" "$link"
-systemctl daemon-reload
-systemctl restart fprintd.service
+if [[ -z $current ]]; then
+    install -d -m 0755 "$dir"
+    ln -s -- "$template" "$link"
+    linked=1
+    systemctl daemon-reload
+    systemctl restart fprintd.service
+else
+    systemctl start fprintd.service
+fi
 active_env=$(systemctl show fprintd.service -p Environment --value)
 [[ " $active_env " == *" LD_LIBRARY_PATH=$library "* ]] || fail 'fprintd did not select the private library.'
-printf 'FTE4800 is enabled for system fprintd, including future boots. PAM and enrollment were not changed.\n'
+printf 'FTE4800 %s mode is enabled for system fprintd, including future boots. PAM and enrollment were not changed.\n' "$mode"

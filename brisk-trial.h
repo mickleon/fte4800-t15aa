@@ -5,7 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Frame receiver: 1 for a measured sample, 0 for retry on a new contact, -1 to stop.
+// Receiver: 0 means retry, 1 counts a sample, 2 counts a final sample,
+// and a negative value aborts the collection.
 typedef int (*FrameReceiver)(const uint8_t *pixels, size_t len, void *data);
 typedef int (*FrameCollector)(void *transport, unsigned int target,
                               unsigned int limit, unsigned int timeout_sec,

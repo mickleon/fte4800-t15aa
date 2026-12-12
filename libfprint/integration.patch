@@ -26,12 +26,13 @@ diff --git a/libfprint/meson.build b/libfprint/meson.build
 index f11533c..c7f8b24 100644
 --- a/libfprint/meson.build
 +++ b/libfprint/meson.build
-@@ -122,6 +122,8 @@ driver_sources = {
+@@ -122,6 +122,9 @@ driver_sources = {
      'elan' : files('drivers/elan.c'),
      'elanmoc' : files('drivers/elanmoc/elanmoc.c'),
      'elanspi' : files('drivers/elanspi.c'),
 +    'fte4800_t15aa' : files('drivers/fte4800_t15aa.c'),
 +    'fte4800_t15aa_brisk' : files('drivers/fte4800_t15aa_brisk.c'),
++    'fte4800_t15aa_vendor' : files('drivers/fte4800_t15aa_vendor.c'),
      'nb1010' : files('drivers/nb1010.c'),
      'virtual_image' : files('drivers/virtual-image.c'),
      'virtual_device' : files('drivers/virtual-device.c'),
@@ -43,7 +44,7 @@ index f11533c..c7f8b24 100644
      'virtual': files('drivers/virtual-device-listener.c'),
  }
  
-@@ -250,11 +253,27 @@ libfprint_private = static_library('fprint-private',
+@@ -250,11 +253,34 @@ libfprint_private = static_library('fprint-private',
      link_with: libnbis,
      install: false)
  
@@ -51,7 +52,7 @@ index f11533c..c7f8b24 100644
 +if 'fte4800_t15aa_brisk' in drivers
 +    ftbase = 'drivers/fte4800-brisk-upstream/libfprint/drivers/fte3600'
 +    ftadapter = ftbase / 'sam7-brisk/libfprint'
-+    driver_link_deps += static_library('fte4800-brisk-matcher',
++    brisk_matcher = static_library('fte4800-brisk-matcher',
 +        sources: files(ftbase / 'auth.c',
 +                       ftbase / 'auth_profiles.c',
 +                       ftadapter / 'drivers/fte3600-brisk.c',
@@ -61,6 +62,13 @@ index f11533c..c7f8b24 100644
 +        c_args: ['-DFTE3600_ENABLE_PERSONAL_AUTH=1', '-fno-fast-math',
 +                 '-ffp-contract=off', '-fexcess-precision=standard', '-frounding-math'],
 +        install: false)
++    driver_link_deps += brisk_matcher
++    seed_test = executable('test-fte4800-enroll-seed',
++        'drivers/test-enroll-seed.c',
++        dependencies: [glib_dep, mathlib_dep],
++        link_with: brisk_matcher,
++        install: false)
++    test('fte4800-enroll-seed', seed_test, suite: 'fte4800')
 +endif
 +
  libfprint_drivers = static_library('fprint-drivers',
@@ -76,26 +84,29 @@ diff --git a/meson.build b/meson.build
 index ab09dc1..1a74c18 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -150,6 +150,8 @@ drivers_info = {
+@@ -150,6 +150,9 @@ drivers_info = {
  
      # SPI driver (non-optional if SPI is available)
      'elanspi': { 'spi': true, 'helper': ['udev'], 'optional': not have_spi },
 +    'fte4800_t15aa': { 'spi': true, 'helper': ['udev', 'fte4800_wire'], 'optional': true },
 +    'fte4800_t15aa_brisk': { 'spi': true, 'helper': ['udev', 'fte4800_wire'], 'optional': true },
++    'fte4800_t15aa_vendor': { 'spi': true, 'helper': ['udev', 'fte4800_wire'], 'optional': true },
  
      # Virtual drivers (test-only, optional)
      'virtual_image': { 'virtual': true, 'helper': ['virtual'], 'optional': true },
-@@ -176,6 +178,9 @@ endif
+@@ -176,6 +179,11 @@ endif
  
  if drivers == [ 'default' ]
      drivers = default_drivers
 +elif drivers == [ 't15aa-system' ]
 +    # Use the standard driver set when this private libfprint serves real fprintd.
 +    drivers = default_drivers + ['fte4800_t15aa_brisk']
++elif drivers == [ 't15aa-vendor-system' ]
++    drivers = default_drivers + ['fte4800_t15aa_vendor']
  endif
  
  if not have_spi
-@@ -334,6 +339,12 @@ subdir('tests')
+@@ -334,6 +342,12 @@ subdir('tests')
  
  subdir('examples')
  

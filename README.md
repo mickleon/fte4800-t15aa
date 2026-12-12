@@ -1,31 +1,44 @@
 # FTE4800 on ALT Linux
 
-A fingerprint driver for the **TECNO MEGABOOK T15AA** with a FocalTech FT9368 sensor. It uses the stock `spidev` driver and the BRISK fingerprint matcher. It does not use sensor interrupts and requires neither DKMS nor a module rebuild after kernel updates. Other laptop models have not been tested.
+Fingerprint support for the **TECNO MEGABOOK T15AA** (FocalTech FT9368). Uses the stock `spidev` driver; no DKMS or kernel rebuild is required.
 
-## Installation and testing
+## Install
 
-From the project directory, install the prebuilt RPM. Skip the installation command if version 0.2 is already installed. Run the isolated test with system integration disabled:
+From the project directory:
 
 ```sh
-sudo rpm -Uvh dist/fte4800-t15aa-trial-0.2-alt1.x86_64.rpm
-sudo fte4800-fprintd-test
+sudo rpm -Uvh dist/fte4800-t15aa-trial-0.2-alt5.x86_64.rpm
 ```
 
-The isolated test enrolls your right index finger, then checks that the enrolled finger matches and a different finger does not. The expected results are `enroll-completed`, `verify-match`, and `verify-no-match`. It leaves the system `fprintd` service and PAM configuration unchanged and deletes the test template on exit. Do not suspend the laptop during this test.
+The package includes both matchers and activates neither on installation. Choose one:
 
-## System integration
+**BRISK (open source):**
 
 ```sh
 sudo fte4800-fprintd-control enable
-fprintd-list "$USER"
 ```
 
-This makes the sensor available to the system `fprintd` service, including after a reboot, without enrolling a fingerprint. To enroll one, run `fprintd-enroll -f right-index-finger "$USER"`. To verify it, run `fprintd-verify -f right-index-finger "$USER"`.
+**FocalTech (experimental):** The proprietary DLL is not bundled. Install `cabextract` and `bwrap` if needed, then run the download and checksum check without `sudo`:
 
-The isolated test, system `fprintd` after reboot and `s2idle` suspend/resume were tested successfully on the T15AA.
+```sh
+bash build-vendor-trial.sh
+sudo fte4800-fprintd-control enable-vendor .work/vendor-trial/ftWbioEngineAdapter.dll
+```
 
-**Disable integration:** `sudo fte4800-fprintd-control disable`. **Uninstall:** `sudo rpm -e fte4800-t15aa-trial`. Disabling integration does not delete enrolled fingerprints.
+The DLL runs in a separate, unprivileged service without network or home-directory access. `fprintd` stores templates, not raw scans.
 
-## Building and troubleshooting
+## Enroll and verify
 
-Run `bash build-alt-rpm.sh` to build the RPM and SRPM in `dist/`. Build dependencies are listed in the [RPM spec file](packaging/fte4800-t15aa-trial.spec). To diagnose SPI access or suspend/resume, run `make check all`, then `bash probe.sh --check` or `sudo bash probe.sh --sleep-test` with system integration disabled.
+```sh
+fprintd-list "$USER"
+fprintd-enroll -f right-index-finger "$USER"  # skip if already enrolled in this mode
+fprintd-verify -f right-index-finger "$USER"
+```
+
+Repeat verification with a different finger to check that it is rejected. If scans are often rejected for poor quality, wipe the sensor and try again with a dry finger. The package does not change PAM or Hyprlock settings.
+
+## Switch or remove
+
+Run `sudo fte4800-fprintd-control disable` before switching matchers. Then run `enable` for BRISK or `enable-vendor` for a previously installed DLL. Both modes keep separate enrollments; switching does not delete them.
+
+To delete an enrollment, run `fprintd-delete "$USER"` while that matcher is active. To uninstall, run `sudo rpm -e fte4800-t15aa-trial`. A separately installed DLL remains at `/usr/lib/fte4800-t15aa/ftWbioEngineAdapter.dll` and can be removed manually.
