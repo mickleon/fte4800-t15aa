@@ -1,6 +1,6 @@
-# FTE4800 on ALT Linux and Arch Linux
+# FTE4800 driver
 
-Fingerprint support for the **TECNO MEGABOOK T15AA** (FocalTech FT9368). Uses the stock `spidev` driver.
+Fingerprint scanner module for the **TECNO MEGABOOK T15AA** (FocalTech FT9368). Uses the stock `spidev` driver.
 
 ## Install
 
