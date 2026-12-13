@@ -5,12 +5,13 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 dir=/etc/systemd/system/fprintd.service.d
 link=$dir/80-fte4800-t15aa.conf
-brisk_template=/usr/share/fte4800-t15aa/80-fte4800-t15aa.conf
-vendor_template=/usr/share/fte4800-t15aa/80-fte4800-t15aa-vendor.conf
+base=/usr/lib/fte4800-t15aa
+brisk_template=$base/80-fte4800-t15aa.conf
+vendor_template=$base/80-fte4800-t15aa-vendor.conf
 binder=fte4800-t15aa-spidev.service
 vendor_socket=fte4800-t15aa-vendor.socket
-worker=/usr/lib/fte4800-t15aa/vendor-worker
-dll=/usr/lib/fte4800-t15aa/ftWbioEngineAdapter.dll
+worker=$base/vendor-worker
+dll=$base/ftWbioEngineAdapter.dll
 dll_sha=2af887cb0925a29757b9f217f656a9963246ba7770dcc4c68e689ccc6505f06b
 trace_dir=/run/fte4800-t15aa-bind
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -66,10 +67,10 @@ fi
 
 [[ $(</sys/class/dmi/id/sys_vendor) == 'TECNO Mobile Limited' &&
    $(</sys/class/dmi/id/product_name) == 'MEGABOOK T15AA' ]] || fail 'This package is for the MEGABOOK T15AA.'
-library=/usr/lib64/fte4800-t15aa
+library=$base/brisk
 template=$brisk_template
 if [[ $1 == enable-vendor ]]; then
-    library+=-vendor
+    library=$base/vendor
     template=$vendor_template
 fi
 [[ -r $template && -r $library/libfprint-2.so.2 ]] || fail 'The private libfprint package is incomplete.'
@@ -84,7 +85,7 @@ if [[ $1 == enable-vendor ]]; then
         trap 'rm -f -- "$tmp"' EXIT
         # Bound the copy; verify the root-owned snapshot, not the caller's path.
         head -c 2097152 -- "$2" > "$tmp"
-        check_dll "$tmp" || fail 'Vendor DLL hash mismatch; use the file from build-vendor-trial.sh.'
+        check_dll "$tmp" || fail 'Vendor DLL hash mismatch; use the file from install.sh --fetch-dll.'
         chmod 0644 "$tmp"
         mv -fT -- "$tmp" "$dll"
         trap - EXIT

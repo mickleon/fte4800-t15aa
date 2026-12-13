@@ -148,7 +148,7 @@ main (void)
     }
   if (!device)
     {
-      g_printerr ("No MEGABOOK T15AA with the test driver; use probe.sh --libfprint-test or --libfprint-brisk.\n");
+      g_printerr ("No MEGABOOK T15AA with the test driver; use install.sh --probe --libfprint-test or --probe --libfprint-brisk.\n");
       return 2;
     }
 

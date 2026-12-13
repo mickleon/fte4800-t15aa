@@ -50,7 +50,7 @@ static void launch(const char *launcher, int channel, uid_t uid, gid_t gid)
         prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) < 0)
         _exit(126);
 
-    char *const args[] = {"bash", (char *)launcher, NULL};
+    char *const args[] = {"bash", (char *)launcher, "--vendor-sandbox", NULL};
     char *const environment[] = {"PATH=/usr/bin:/bin", "LC_ALL=C", NULL};
     execve("/usr/bin/bash", args, environment);
     _exit(126);
@@ -215,7 +215,7 @@ static int run(FrameCollector collect, void *transport, struct trial *trial, int
     uint8_t hello[2];
     if (!exchange_bytes(trial->fd, hello, sizeof(hello), false) ||
         hello[0] != VENDOR_READY || hello[1] != VENDOR_HINT_NONE) {
-        fputs("The worker did not start. Run bash vendor-sandbox.sh --check without sudo.\n", stderr);
+        fputs("The worker did not start. Run bash install.sh --vendor-sandbox --check without sudo.\n", stderr);
         return 2;
     }
     puts("FocalTech trial: use one dry finger, starting at the center of its pad. Lift between touches.");

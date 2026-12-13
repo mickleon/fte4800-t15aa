@@ -517,7 +517,7 @@ int main(int argc, char **argv)
 		        " | --brisk-test"
 #endif
 #ifdef WITH_VENDOR_TRIAL
-		        " | {--vendor-test | --vendor-sleep-test} /path/to/vendor-sandbox.sh"
+		        " | {--vendor-test | --vendor-sleep-test} /path/to/install.sh"
 #endif
 		        "]\n", argv[0]);
 		return 2;

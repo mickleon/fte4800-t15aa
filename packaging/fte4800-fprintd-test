@@ -10,10 +10,10 @@ ulimit -c 0
 name=spi-FTE4800:00
 device=/sys/bus/spi/devices/$name
 spidev=/sys/bus/spi/drivers/spidev
-lib=/usr/lib64/fte4800-t15aa
+lib=/usr/lib/fte4800-t15aa/brisk
 
 fail() { printf '%s\n' "$*" >&2; exit 2; }
-[[ $# == 0 && $EUID == 0 && -t 0 ]] || fail 'Run sudo fte4800-fprintd-test from a terminal.'
+[[ $# == 0 && $EUID == 0 && -t 0 ]] || fail 'Run sudo bash packaging/fte4800-fprintd-test from a terminal.'
 [[ -r $lib/libfprint-2.so.2 ]] || fail 'The private libfprint package is missing.'
 [[ ! -e /etc/systemd/system/fprintd.service.d/80-fte4800-t15aa.conf ]] ||
     fail 'Disable the system integration before starting an isolated trial.'
